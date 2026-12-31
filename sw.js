@@ -1,6 +1,6 @@
-// Casa em Dia — service worker (versão 3629e272ac). Só guarda as telas; os dados vêm sempre da API.
-const PREFIXO = 'casaemdia-', CACHE = PREFIXO + '3629e272ac';
-const ARQS = ['./', 'index.html', 'manifest.webmanifest', 'icone.svg', 'icone-180.png', 'icone-192.png', 'icone-512.png'];
+// Casa em Dia — service worker (versão a07aafc972). Só guarda as telas; os dados vêm sempre da API.
+const PREFIXO = 'casaemdia-', CACHE = PREFIXO + 'a07aafc972';
+const ARQS = ['./', 'index.html', 'manifest.webmanifest', 'icone.svg', 'icone-180.png', 'icone-192.png', 'icone-512.png', 'figtree.woff2'];
 self.addEventListener('install', e => { self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQS.map(u => new Request(u, { cache: 'reload' }))))); });
 // o endereço é dividido com Séries e Família em Dia: apaga só as cópias antigas da Casa
@@ -8,7 +8,7 @@ self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(ks => Promise.all(ks.filter(k => k.startsWith(PREFIXO) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin) return;   // API e fontes: direto na rede
+  if (e.request.method !== 'GET' || u.origin !== location.origin) return;   // API: direto na rede
   // abre na hora com a cópia guardada e atualiza em segundo plano (a versão nova vale na próxima abertura)
   const daRede = fetch(e.request).then(r => {
     if (r.ok) { const c = r.clone(); caches.open(CACHE).then(k => k.put(e.request, c)); }
