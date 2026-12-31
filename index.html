@@ -176,7 +176,10 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
 /* feedback */
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: var(--tinta); color: #FFF;
   padding: 12px 16px; border-radius: var(--raio-ctl); font-size: 16px; box-shadow: 0 6px 24px rgba(23,33,29,.25); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 58; max-width: 90vw; }
-.toast.on { opacity: 1; } .toast.erro { background: var(--erro); }
+.toast.on { opacity: 1; } .toast.on.com-botao { pointer-events: auto; display: flex; align-items: center; gap: 16px; }
+.toast button { min-height: 44px; padding: 0 4px; border: 0; background: none; color: #FFF; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.toast button:focus-visible { outline: 3px solid #FFF; }
+ .toast.erro { background: var(--erro); }
 .carregando { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 60; overflow: hidden; }
 .carregando span { display: block; height: 3px; width: 40%; background: #FFF; animation: corre 1s infinite linear; }
 @keyframes corre { from { margin-left: -40%; } to { margin-left: 100%; } }
@@ -365,7 +368,7 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
       <div class="linha"><span>Conexão</span><b>Salva neste aparelho</b></div>
       <div class="linha"><span>Endereço e código</span><button type="button" class="texto" id="cx-trocar">Trocar</button></div>
       <div class="linha"><span>Categorias, regras e fixas</span><button type="button" class="texto" id="cx-regras" data-ir="config">Abrir</button></div>
-      <div class="linha"><span>Versão</span><span class="num">87135786f6</span></div>
+      <div class="linha"><span>Versão</span><span class="num">76e0964a8a</span></div>
       <div class="botoes">
         <button type="button" class="btn primario" id="cx-fechar">Fechar</button>
         <button type="button" class="btn perigo" id="cx-sair">Sair deste aparelho</button>
@@ -553,26 +556,40 @@ let pendentes = 0;
 const LEITURAS = new Set(['api_inicial', 'api_painel', 'api_lancamentos', 'api_holerites', 'api_importacoesRecentes', 'api_config', 'api_dividas', 'api_irCadastros']);
 const CACHE_MS = 60000;
 const cacheApi = new Map();
+/* Gravação igual ainda em andamento (toque duplo): devolve a mesma resposta, sem gravar de novo. */
+const gravando = new Map();
 function guardar(nome, args, r) { cacheApi.set(nome + JSON.stringify(args), { r, t: Date.now() }); }
 function api(nome, ...args) {
   const leitura = LEITURAS.has(nome), chave = nome + JSON.stringify(args);
   if (leitura) {
     const c = cacheApi.get(chave);
     if (c && Date.now() - c.t < CACHE_MS) return Promise.resolve(c.r);
-  } else cacheApi.clear();
+  } else {
+    if (gravando.has(chave)) return gravando.get(chave);
+    cacheApi.clear();
+  }
   pendentes++; $('#carregando').hidden = false;
-  return new Promise((ok, falha) => {
+  const p = new Promise((ok, falha) => {
     google.script.run
       .withSuccessHandler(r => { fim(); if (leitura) guardar(nome, args, r); else cacheApi.clear(); ok(r); })
       .withFailureHandler(e => { fim(); toast(e && e.message ? e.message : String(e), true); falha(e); })[nome](...args);
   });
-  function fim() { if (--pendentes <= 0) { pendentes = 0; $('#carregando').hidden = true; } }
+  if (!leitura) gravando.set(chave, p);
+  return p;
+  function fim() { gravando.delete(chave); if (--pendentes <= 0) { pendentes = 0; $('#carregando').hidden = true; } }
 }
 let toastTimer;
-function toast(msg, erro) {
+/** desfazer: função opcional; mostra o botão "Desfazer" e deixa o aviso mais tempo. */
+function toast(msg, erro, desfazer) {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast on' + (erro ? ' erro' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; }, erro ? 6000 : 3500);
+  if (desfazer) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Desfazer';
+    b.onclick = () => { t.className = 'toast'; b.remove(); desfazer(); };
+    t.appendChild(b); t.classList.add('com-botao');
+  }
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; const b = $('button', t); if (b) b.remove(); }, desfazer ? 8000 : erro ? 6000 : 3500);
 }
+function novoPedido() { return Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join(''); }
 function lerTexto(arquivo) {
   return new Promise(ok => {
     const r = new FileReader();
@@ -726,7 +743,7 @@ async function carregarLista(el) {
       d.lista.map(l => '<tr data-id="' + l.id + '"><td class="c-data num">' + ddmm(l.data) + '</td><td class="c-desc">' + esc(l.descricao) + parcelaTxt(l) +
           (d.parcelados ? ' <span class="tag' + (l.parcela_total - l.parcela_atual ? ' neutra' : '') + '">' +
             (l.parcela_total - l.parcela_atual ? 'faltam ' + (l.parcela_total - l.parcela_atual) : 'última') + '</span>' : '') +
-          marcaIr(l, d.pessoasIr) + '</td>' +
+          marcaIr(l, d.pessoasIr) + (l.editavel ? ' <button class="ir-link" data-editar aria-label="Editar ' + esc(l.descricao) + '">Editar</button>' : '') + '</td>' +
         '<td class="c-cat"><select data-cat class="' + (l.categoria || l.tipo === 'receita' ? '' : 'pendente') + '" aria-label="Categoria">' + opcoesCat(l.tipo, l.categoria) + '</select>' +
           '<div data-regra hidden style="margin-top:6px"><input class="inp" data-padrao value="' + esc(l.padrao || '') + '" aria-label="Texto da regra" title="Compras que contêm este texto recebem esta categoria" style="height:32px;font-size:12px"></div></td>' +
         '<td class="c-origem sub">' + esc(l.origemRotulo) + '</td><td class="c-valor dir">' + valorCelula(l) + '</td>' +
@@ -756,8 +773,15 @@ async function carregarLista(el) {
     };
     const bx = $('#l-excluir', barra);
     if (bx) bx.onclick = async () => {
-      if (!confirm('Excluir ' + exc.size + ' lançamento(s)? Não dá para desfazer.')) return;
-      await api('api_excluirLancamentos', Array.from(exc)); toast('Excluído(s).'); carregarLista(el);
+      const ids = Array.from(exc);
+      if (!confirm('Excluir ' + ids.length + ' lançamento(s)?')) return;
+      await api('api_excluirLancamentos', ids);
+      toast(ids.length + ' lançamento(s) excluído(s).', false, async () => {
+        const n = await api('api_restaurarLancamentos', ids);
+        toast(n ? n + ' lançamento(s) de volta.' : 'Esses lançamentos já estavam na lista.');
+        if (E.tela === 'lancamentos') carregarLista(el); else ir(E.tela);
+      });
+      carregarLista(el);
     };
   };
   $$('tr[data-id]', corpo).forEach(tr => {
@@ -772,8 +796,45 @@ async function carregarLista(el) {
       toast(r.d.tipo === 'nao' ? 'Marcado como não dedutível.' : 'Marcado para o IR' + (x.parecidos ? ', e mais ' + x.parecidos + ' compra(s) parecida(s).' : '.'));
       carregarLista(el);
     };
+    const bEd = $('[data-editar]', tr);
+    if (bEd) bEd.onclick = async () => {
+      const l = d.lista.find(x => x.id === id), r = await painelEditar(l);
+      if (!r) return;
+      toast(r.competencia === l.competencia ? 'Lançamento corrigido.' : 'Lançamento corrigido. Agora está em ' + nomeComp(r.competencia) + '.');
+      await recarregarBase(); carregarLista(el);
+    };
     $('[data-cat]', tr).onchange = e => { mud[id] = e.target.value; e.target.classList.toggle('pendente', !e.target.value); $('[data-regra]', tr).hidden = !e.target.value; atualizarBarra(); };
     $('[data-exc]', tr).onchange = e => { e.target.checked ? exc.add(id) : exc.delete(id); tr.classList.toggle('apagada', e.target.checked); atualizarBarra(); };
+  });
+}
+
+/** Janela para corrigir um lançamento. Devolve {competencia} depois de salvar, ou null (cancelado). */
+function painelEditar(l) {
+  return new Promise(fim => {
+    const ov = document.createElement('div'); ov.className = 'sobreposto';
+    const cartao = l.origem === 'cartao', base = l.tipo === 'receita' ? E.formasReceita : E.formas;
+    const formas = Array.from(new Set([l.forma_pagamento || ''].concat(base)));
+    ov.innerHTML = '<section class="card" role="dialog" aria-modal="true" aria-label="Editar lançamento">' +
+      '<h2 style="margin:0">Editar lançamento</h2>' +
+      (l.parcela_total > 1 ? '<div class="aviso info">Parcela ' + l.parcela_atual + ' de ' + l.parcela_total + '. A mudança vale só para esta parcela.</div>' : '') +
+      '<label class="campo">Valor<input id="e-valor" inputmode="decimal" value="' + semRS(l.valor_centavos) + '"></label>' +
+      '<label class="campo">Descrição<input id="e-desc" value="' + esc(l.descricao) + '"></label>' +
+      '<div class="linha-campos"><label class="campo">Data<input id="e-data" type="date" value="' + esc(l.data) + '"></label>' +
+        '<label class="campo">Forma<select id="e-forma">' + formas.map(f => '<option value="' + esc(f) + '"' + (f === (l.forma_pagamento || '') ? ' selected' : '') + '>' + (esc(f) || 'Não informada') + '</option>').join('') + '</select></label></div>' +
+      (cartao ? '<div class="sub">O mês continua o da fatura: ' + nomeComp(l.competencia) + '.</div>' : '') +
+      '<label class="campo">Observação <span class="sub" style="font-weight:400">(opcional)</span><input id="e-obs" value="' + esc(l.observacao) + '"></label>' +
+      '<div class="acoes" style="justify-content:flex-end"><button class="btn" id="e-cancelar">Cancelar</button><button class="btn primario" id="e-salvar">Salvar</button></div></section>';
+    document.body.appendChild(ov);
+    const fechar = r => { ov.remove(); fim(r); };
+    $('#e-cancelar', ov).onclick = () => fechar(null);
+    $('#e-salvar', ov).onclick = async () => {
+      const b = $('#e-salvar', ov), valor = paraCentavos($('#e-valor', ov).value), descricao = $('#e-desc', ov).value.trim(), data = $('#e-data', ov).value;
+      if (!valor || isNaN(valor) || !descricao || !data) return toast('Preencha o valor, a descrição e a data.', true);
+      b.disabled = true;
+      try {
+        fechar(await api('api_editarLancamento', l.id, { valor_centavos: valor, descricao, data, forma_pagamento: $('#e-forma', ov).value, observacao: $('#e-obs', ov).value.trim() }));
+      } catch (e) { b.disabled = false; }   // o erro já apareceu no aviso; a janela continua aberta
+    };
   });
 }
 
@@ -801,13 +862,21 @@ function telaNovo(el) {
   $$('.segmento button', el).forEach(b => b.onclick = () => { E.tipoNovo = b.dataset.t; telaNovo(el); });
   $$('#n-forma button', el).forEach(b => b.onclick = () => { $$('#n-forma button', el).forEach(x => x.classList.remove('on')); b.classList.add('on'); });
   $('#n-valor', el).onblur = e => { const c = paraCentavos(e.target.value); if (c) e.target.value = semRS(c); };
+  let enviado = '', pedido = '';
   $('#n-salvar', el).onclick = async () => {
+    const botao = $('#n-salvar', el);
+    if (botao.disabled) return;
     const valor = paraCentavos($('#n-valor', el).value), desc = $('#n-desc', el).value.trim();
     if (!valor || isNaN(valor) || !desc) return toast('Preencha o valor e a descrição.', true);
     const dados = { tipo, valor_centavos: valor, descricao: desc, categoria: $('#n-cat', el).value, data: $('#n-data', el).value || E.hoje,
       forma_pagamento: ($('#n-forma .on', el) || {}).textContent || '', parcelas: receita ? 1 : Number($('#n-parc', el).value) || 1,
       repetir: $('#n-rep', el).checked, observacao: $('#n-obs', el).value.trim() };
-    const n = await api('api_novoLancamento', dados);
+    // mesmo conteúdo de novo, depois de uma falha: mesmo número de pedido, e o servidor não grava duas vezes
+    if (JSON.stringify(dados) !== enviado) { enviado = JSON.stringify(dados); pedido = novoPedido(); }
+    botao.disabled = true; botao.textContent = 'Salvando…';
+    let n;
+    try { n = await api('api_novoLancamento', Object.assign({ pedido }, dados)); }
+    catch (e) { botao.disabled = false; botao.textContent = 'Salvar lançamento'; return; }   // o erro já apareceu no aviso
     toast((tipo === 'despesa' ? 'Despesa' : 'Receita') + ' de ' + brl(valor) + (n > 1 ? ' em ' + n + 'x' : '') + ' salva. Pode lançar a próxima.');
     recarregarBase(); telaNovo(el); $('#n-valor', el).focus();
   };
