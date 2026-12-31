@@ -365,7 +365,7 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
       <div class="linha"><span>Conexão</span><b>Salva neste aparelho</b></div>
       <div class="linha"><span>Endereço e código</span><button type="button" class="texto" id="cx-trocar">Trocar</button></div>
       <div class="linha"><span>Categorias, regras e fixas</span><button type="button" class="texto" id="cx-regras" data-ir="config">Abrir</button></div>
-      <div class="linha"><span>Versão</span><span class="num">a07aafc972</span></div>
+      <div class="linha"><span>Versão</span><span class="num">87135786f6</span></div>
       <div class="botoes">
         <button type="button" class="btn primario" id="cx-fechar">Fechar</button>
         <button type="button" class="btn perigo" id="cx-sair">Sair deste aparelho</button>
@@ -762,7 +762,7 @@ async function carregarLista(el) {
   };
   $$('tr[data-id]', corpo).forEach(tr => {
     const id = tr.dataset.id;
-    const bIr = $('[data-ir]', tr);
+    const bIr = $('[data-marca-ir]', tr);
     if (bIr) bIr.onclick = async () => {
       const l = d.lista.find(x => x.id === id);
       const r = await painelIr({ descricao: l.descricao, valor: l.valor_centavos, tipo: l.ir_tipo, prestador_id: l.ir_prestador_id,
@@ -1180,7 +1180,7 @@ async function telaConfig(el) {
         : '<div class="vazio">Nenhuma despesa fixa ou receita recorrente ativa.</div>');
     $$('[data-enc]', corpo).forEach(b => b.onclick = async () => { await api('api_encerrarFixa', b.dataset.enc); toast('Encerrada: não será mais lançada.'); recarregar(); });
     $$('[data-fixa]', corpo).forEach(tr => {
-      const f = c.fixas.find(x => x.id === tr.dataset.fixa), bIr = $('[data-ir]', tr);   // receita não tem etiqueta de IR
+      const f = c.fixas.find(x => x.id === tr.dataset.fixa), bIr = $('[data-marca-ir]', tr);   // receita não tem etiqueta de IR
       if (bIr) bIr.onclick = async () => {
         const r = await painelIr({ descricao: f.descricao, valor: f.valor_centavos, tipo: f.ir_tipo, prestador_id: f.ir_prestador_id, pessoa_id: f.ir_pessoa_id, sugerido: f.ir_sugerido, parecidos: false });
         if (!r) return;
@@ -1201,13 +1201,14 @@ const IR_DICA = {
   educacao: 'Entram escola regular (infantil, fundamental, médio), graduação e pós (especialização, MBA). Material, uniforme, idiomas e transporte não entram. Há limite anual por pessoa.',
 };
 
-/** Etiqueta de IR na lista: marcada, sugerida ("IR?") ou só o link para marcar. */
+/** Etiqueta de IR na lista: marcada, sugerida ("IR?") ou só o link para marcar.
+    Não usar data-ir aqui: esse é o atributo da navegação entre telas. */
 function marcaIr(l, nomes) {
   if (l.tipo !== 'despesa') return '';
-  if (IR_ROT[l.ir_tipo]) return ' <button class="tag" data-ir title="Dedutível no Imposto de Renda">IR · ' + IR_ROT[l.ir_tipo] +
+  if (IR_ROT[l.ir_tipo]) return ' <button class="tag" data-marca-ir title="Dedutível no Imposto de Renda">IR · ' + IR_ROT[l.ir_tipo] +
     (nomes && nomes[l.ir_pessoa_id] ? ' · ' + esc(nomes[l.ir_pessoa_id]) : '') + '</button>';
-  if (l.ir_sugerido) return ' <button class="tag alerta" data-ir title="Pode ser dedutível: confira">IR? ' + IR_ROT[l.ir_sugerido] + '</button>';
-  return ' <button class="ir-link" data-ir title="Marcar como dedutível no Imposto de Renda">+ IR</button>';
+  if (l.ir_sugerido) return ' <button class="tag alerta" data-marca-ir title="Pode ser dedutível: confira">IR? ' + IR_ROT[l.ir_sugerido] + '</button>';
+  return ' <button class="ir-link" data-marca-ir title="Marcar como dedutível no Imposto de Renda">+ IR</button>';
 }
 
 /**
