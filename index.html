@@ -309,6 +309,10 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
 .conexao .botoes { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .conexao .linha { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; border-top: 1px solid var(--linha); }
 .conexao .aviso { margin-top: 14px; }
+#versao-nova { position: sticky; top: calc(var(--topo) + var(--sa-t)); z-index: 39; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  padding: 8px 16px; background: #FCEBDD; border-bottom: 1px solid var(--destaque); font-size: 15px; }
+#versao-nova[hidden] { display: none; }
+#versao-nova .btn { height: 44px; min-height: 44px; }
 </style>
 </head>
 <body>
@@ -318,6 +322,7 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
   Casa em Dia
   <button type="button" class="ajustes" data-conexao aria-label="Ajustes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.4"/><circle cx="12" cy="12" r="2.3"/><path d="M12 2.8v2.8M12 18.4v2.8M2.8 12h2.8M18.4 12h2.8M5.5 5.5l2 2M16.5 16.5l2 2M5.5 18.5l2-2M16.5 7.5l2-2"/></svg></button>
 </header>
+<div id="versao-nova" role="status" hidden><span>Há uma versão nova do app.</span><button type="button" class="btn primario">Atualizar</button></div>
 <div class="app">
 
   <!-- Menu lateral (computador) -->
@@ -368,7 +373,7 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
       <div class="linha"><span>Conexão</span><b>Salva neste aparelho</b></div>
       <div class="linha"><span>Endereço e código</span><button type="button" class="texto" id="cx-trocar">Trocar</button></div>
       <div class="linha"><span>Categorias, regras e fixas</span><button type="button" class="texto" id="cx-regras" data-ir="config">Abrir</button></div>
-      <div class="linha"><span>Versão</span><span class="num">76e0964a8a</span></div>
+      <div class="linha"><span>Versão</span><span class="num">183f0bae3b</span></div>
       <div class="botoes">
         <button type="button" class="btn primario" id="cx-fechar">Fechar</button>
         <button type="button" class="btn perigo" id="cx-sair">Sair deste aparelho</button>
@@ -500,7 +505,39 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
     if (!lerCfg()) abrirConexao('');
   });
 
-  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  /** Mostra a faixa "Há uma versão nova do app". Só recarrega quando a pessoa toca em Atualizar. */
+  function avisarVersao(trocar) {
+    const faixa = el('versao-nova');
+    faixa.hidden = false;
+    faixa.querySelector('button').onclick = trocar;
+  }
+  // Mesma lógica do Séries em Dia (app/js/versao.js)
+  async function cuidarDaVersao() {
+    const trabalhador = navigator.serviceWorker;
+    let trocando = false;
+    trabalhador.addEventListener('controllerchange', () => { if (trocando) location.reload(); });
+    let registro;
+    try { registro = await trabalhador.register('sw.js', { updateViaCache: 'none' }); } catch { return; } // sem isso, só não abre sem internet
+
+    const trocar = () => {
+      trocando = true;
+      if (registro.waiting) registro.waiting.postMessage('trocar');
+      else location.reload(); // outra janela já fez a troca
+    };
+    // Ficou pronta na última vez que o app foi usado: troca já, antes de a pessoa começar a mexer
+    if (registro.waiting && trabalhador.controller) { trocar(); return; }
+    const acompanhar = novo => novo?.addEventListener('statechange', () => {
+      if (novo.state === 'installed' && trabalhador.controller) avisarVersao(trocar); // sem controlador é a primeira instalação
+    });
+    acompanhar(registro.installing);
+    registro.addEventListener('updatefound', () => acompanhar(registro.installing));
+    // Instalado no celular, o app fica dias aberto sem recarregar: confere ao voltar para ele
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      if (registro.waiting) avisarVersao(trocar); else registro.update().catch(() => { });
+    });
+  }
+  if ('serviceWorker' in navigator) document.addEventListener('DOMContentLoaded', cuidarDaVersao);
 })();
 </script>
 <script>
