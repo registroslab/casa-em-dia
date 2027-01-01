@@ -1,10 +1,10 @@
-// Casa em Dia — service worker (versão dc6c22b230). Só guarda as telas; os dados vêm sempre da API.
-const PREFIXO = 'casaemdia-', CACHE = PREFIXO + 'app-dc6c22b230';
+// Casa em Dia — service worker (versão 3481312152). Só guarda as telas; os dados vêm sempre da API.
+const PREFIXO = 'casaemdia-', CACHE = PREFIXO + 'app-3481312152';
 const ARQS = ['./', 'index.html', 'manifest.webmanifest', 'icone.svg', 'icone-180.png', 'icone-192.png', 'icone-512.png', 'figtree.woff2'];
 // Ou guarda todos os arquivos, ou falha e a versão anterior continua valendo. A versão no endereço evita receber cópia velha.
 self.addEventListener('install', e => e.waitUntil((async () => {
   const rs = await Promise.all(ARQS.map(async u => {
-    const r = await fetch(u + '?v=dc6c22b230', { cache: 'no-store' });
+    const r = await fetch(u + '?v=3481312152', { cache: 'no-store' });
     if (!r.ok) throw new Error(u + ': ' + r.status);
     return new Response(await r.blob(), { headers: { 'Content-Type': r.headers.get('Content-Type') } });
   }));

@@ -373,7 +373,7 @@ button.tag { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
       <div class="linha"><span>Conexão</span><b>Salva neste aparelho</b></div>
       <div class="linha"><span>Endereço e código</span><button type="button" class="texto" id="cx-trocar">Trocar</button></div>
       <div class="linha"><span>Categorias, regras e fixas</span><button type="button" class="texto" id="cx-regras" data-ir="config">Abrir</button></div>
-      <div class="linha"><span>Versão</span><span class="num">dc6c22b230</span></div>
+      <div class="linha"><span>Versão</span><span class="num">3481312152</span></div>
       <div class="botoes">
         <button type="button" class="btn primario" id="cx-fechar">Fechar</button>
         <button type="button" class="btn perigo" id="cx-sair">Sair deste aparelho</button>
@@ -708,7 +708,8 @@ async function telaPainel(el) {
       '<div class="sub">Falta pagar <b class="num">' + brl(d.dividas.faltaPagar) + '</b> · ' +
         (d.dividas.doMes ? 'parcelas de ' + nomeComp(E.comp) + ': <b class="num">' + brl(d.dividas.doMes) + '</b>' : 'nenhuma parcela neste mês') + '</div></div>' +
       '<div class="acoes">' + (d.dividas.aLancar ? '<button class="btn primario" id="p-div">Lançar ' + d.dividas.aLancar + ' parcela(s) de dívida</button>'
-        : d.dividas.doMes ? '<span class="tag">Parcelas do mês lançadas</span>' : '') +
+        : d.dividas.doMes && !d.dividas.livreEmAberto ? '<span class="tag">Parcelas do mês lançadas</span>' : '') +
+      d.dividas.aPagar.map(x => '<button class="btn primario" data-pagar="' + esc(x.id) + '">Pagar ' + esc(x.credor) + '</button>').join('') +
       '<a href="#" data-ir="dividas" class="btn contorno">Ver dívidas</a></div></div></section>' : '') +
     '<div class="grade" style="margin-top:16px">' +
       '<section class="card"><h2>Gastos por categoria</h2>' +
@@ -734,6 +735,7 @@ async function telaPainel(el) {
     '</section>';
   const bf = $('#p-fixas', el);
   if (bf) bf.onclick = async () => { const n = await api('api_gerarFixas', E.comp); toast(n ? n + ' lançamento(s) fixo(s) criado(s) em ' + nomeComp(E.comp) + '.' : 'As fixas deste mês já estavam lançadas.'); telaPainel(el); };
+  $$('[data-pagar]', el).forEach(b => b.onclick = () => pagarDivida(d.dividas.aPagar.find(x => x.id === b.dataset.pagar), () => ir('painel')));
   const bd = $('#p-div', el);
   if (bd) bd.onclick = async () => { const n = await api('api_gerarParcelasDividas', E.comp); toast(n ? n + ' parcela(s) de dívida lançada(s).' : 'As parcelas deste mês já estavam lançadas.'); telaPainel(el); };
 }
@@ -1146,10 +1148,10 @@ async function telaDividas(el) {
     '<div class="acoes"><button class="btn primario" id="d-nova">+ Nova dívida</button></div></div>' +
     '<div id="d-form"></div>' +
     '<section class="kpis" aria-label="Resumo das dívidas">' +
-      kpi('Falta pagar', brl(t.falta_centavos), 'Parcelas restantes × valor da parcela', 'laranja') +
+      kpi('Falta pagar', brl(t.falta_centavos), 'O que ainda resta de cada dívida', 'laranja') +
       kpi('Parcelas por mês', brl(t.mensal_centavos), t.ativas + ' dívida(s) ativa(s)') +
       '<div class="kpi escuro"><div class="r">Quitação prevista</div><div class="v">' + (t.quitacao_comp ? nomeComp(t.quitacao_comp) : '—') + '</div>' +
-      '<div class="n">Com todas as parcelas pagas em dia</div></div></section>' +
+      '<div class="n">Pagando todo mês a parcela ou a previsão</div></div></section>' +
     (d.lista.length ? '<div class="grade">' + d.lista.map(cartaoDivida).join('') + '</div>'
       : '<div class="card vazio">Nenhuma dívida cadastrada. Cadastre cada empréstimo com as parcelas que faltam a partir do mês em que começar a usar o app.</div>');
 
@@ -1159,6 +1161,15 @@ async function telaDividas(el) {
     $$('[data-acao]', card).forEach(b => b.onclick = async () => {
       const a = b.dataset.acao;
       if (a === 'editar') return formDivida(el, x, d.tipos);
+      if (a === 'pagar') return pagarDivida(x, () => ir('dividas'));
+      if (a === 'corrigir' || a === 'apagar') {
+        const l = x.pagamentos.find(p => p.id === b.dataset.pag);
+        if (a === 'corrigir') { if (!await painelEditar(l)) return; toast('Pagamento corrigido.'); }
+        else {
+          if (!confirm('Excluir o pagamento de ' + brl(l.valor_centavos) + ' de ' + dataBr(l.data) + '?')) return;
+          await excluirPagamento(l.id, () => ir('dividas'));
+        }
+      }
       if (a === 'saldo') {
         const v = prompt('Saldo para quitação informado por ' + x.credor + ' (R$):', x.saldo_informado_centavos != null ? semRS(x.saldo_informado_centavos) : '');
         if (v === null) return;
@@ -1180,71 +1191,135 @@ async function telaDividas(el) {
   });
 }
 
+/** Apaga o pagamento e oferece "Desfazer". */
+async function excluirPagamento(id, depois) {
+  await api('api_excluirLancamentos', [id]);
+  toast('Pagamento excluído.', false, async () => { await api('api_restaurarLancamentos', [id]); toast('Pagamento de volta.'); depois(); });
+}
+
+/** Janela para registrar um pagamento de dívida sem parcela fixa. x = {id, credor, parcela_centavos, falta_centavos}. */
+function pagarDivida(x, depois) {
+  const ov = document.createElement('div'); ov.className = 'sobreposto';
+  ov.innerHTML = '<section class="card" role="dialog" aria-modal="true" aria-label="Registrar pagamento">' +
+    '<div><h2 style="margin:0">Registrar pagamento</h2><div class="sub">' + esc(x.credor) + ' · falta pagar <b class="num">' + brl(x.falta_centavos) + '</b></div></div>' +
+    '<label class="campo">Valor pago<input id="g-valor" inputmode="decimal" value="' + semRS(Math.min(x.parcela_centavos, x.falta_centavos)) + '"></label>' +
+    '<div class="aviso info" id="g-resto"></div>' +
+    '<div class="linha-campos"><label class="campo">Data<input id="g-data" type="date" max="' + E.hoje + '" value="' + E.hoje + '"></label>' +
+      '<label class="campo">Forma<select id="g-forma">' + E.formas.map(f => '<option>' + esc(f) + '</option>').join('') + '</select></label></div>' +
+    '<label class="campo">Observação <span class="sub" style="font-weight:400">(opcional)</span><input id="g-obs"></label>' +
+    '<div class="acoes" style="justify-content:flex-end"><button class="btn" id="g-cancelar">Cancelar</button><button class="btn primario" id="g-salvar">Registrar</button></div></section>';
+  document.body.appendChild(ov);
+  const campo = $('#g-valor', ov), pedido = novoPedido();
+  const resto = () => {
+    const v = paraCentavos(campo.value), r = $('#g-resto', ov);
+    r.hidden = !(v > 0);
+    r.textContent = v > x.falta_centavos ? 'Passa do que falta pagar.' : v === x.falta_centavos ? 'Com este pagamento, a dívida fica quitada.' : 'Depois deste pagamento, faltam ' + brl(x.falta_centavos - v) + '.';
+  };
+  campo.oninput = resto; resto();
+  $('#g-cancelar', ov).onclick = () => ov.remove();
+  $('#g-salvar', ov).onclick = async () => {
+    const b = $('#g-salvar', ov), v = paraCentavos(campo.value), data = $('#g-data', ov).value;
+    if (!(v > 0) || !data) return toast('Preencha o valor e a data.', true);
+    b.disabled = true;
+    let r;
+    try { r = await api('api_pagarDivida', x.id, { pedido, valor_centavos: v, data, forma_pagamento: $('#g-forma', ov).value, observacao: $('#g-obs', ov).value.trim() }); }
+    catch (e) { b.disabled = false; return; }   // o erro já apareceu no aviso; a janela continua aberta
+    ov.remove();
+    toast(r.quitada ? 'Pagamento registrado. Dívida quitada!' : 'Pagamento registrado. Faltam ' + brl(r.falta_centavos) + '.', false,
+      async () => { await excluirPagamento(r.id, depois); depois(); });
+    depois();
+  };
+}
+
 function cartaoDivida(x) {
-  const pct = Math.round(x.pagas / x.parcelas_total * 100);
+  const pct = Math.floor((x.livre ? x.pago_no_app_centavos / x.total_centavos : x.pagas / x.parcelas_total) * 100 + (x.livre ? 0 : .5));
   return '<section class="card" data-div="' + esc(x.id) + '"' + (x.quitada ? ' style="opacity:.8"' : '') + '>' +
     '<div class="cab" style="align-items:flex-start;margin-bottom:14px"><div><h2 style="margin:0">' + esc(x.credor) + '</h2>' +
       (x.descricao ? '<div class="sub">' + esc(x.descricao) + '</div>' : '') + '</div>' +
       '<span class="tag' + (x.quitada ? '' : ' neutra') + '">' + (x.quitada ? 'Quitada' : esc(x.tipoRotulo) + (x.desconto_folha ? ' · em folha' : '')) + '</span></div>' +
-    '<div class="barra"><div class="t"><span>' + x.pagas + ' de ' + x.parcelas_total + ' parcelas pagas</span><b class="num">' + pct + '%</b></div>' +
+    '<div class="barra"><div class="t"><span>' + (x.livre ? 'Pago ' + brl(x.pago_no_app_centavos) + ' de ' + brl(x.total_centavos) : x.pagas + ' de ' + x.parcelas_total + ' parcelas pagas') + '</span><b class="num">' + pct + '%</b></div>' +
       '<div class="f"><div style="width:' + Math.max(2, pct) + '%"></div></div></div>' +
-    linhaDiv('Parcela', brl(x.parcela_centavos) + (x.desconto_folha ? ' · desconto em folha' : ' · dia ' + x.dia_vencimento)) +
+    linhaDiv(x.livre ? 'Previsão por mês' : 'Parcela', brl(x.parcela_centavos) + (x.livre ? (x.dia_vencimento ? ' · dia ' + x.dia_vencimento : '') : x.desconto_folha ? ' · desconto em folha' : ' · dia ' + x.dia_vencimento)) +
     (x.desconto_folha ? linhaDiv('No holerite', esc(x.rubrica_holerite)) : '') +
-    (x.quitada ? '' : linhaDiv('Falta pagar', brl(x.falta_centavos) + ' (' + x.restantes + 'x)') +
-      linhaDiv('Próxima parcela', nomeComp(x.proxima_comp)) + linhaDiv('Quitação prevista', nomeComp(x.quitacao_comp))) +
+    (x.quitada ? '' : linhaDiv('Falta pagar', brl(x.falta_centavos) + (x.livre ? '' : ' (' + x.restantes + 'x)')) +
+      linhaDiv(x.livre ? 'Próximo pagamento' : 'Próxima parcela', nomeComp(x.proxima_comp)) + linhaDiv('Quitação prevista', nomeComp(x.quitacao_comp))) +
     (x.juros_mes ? linhaDiv('Juros ao mês', esc(x.juros_mes) + '%') : '') +
     (x.saldo_informado_centavos != null ? linhaDiv('Saldo p/ quitação (credor)', brl(x.saldo_informado_centavos) + ' em ' + dataBr(x.saldo_informado_data)) : '') +
     (x.observacao ? '<p class="sub" style="margin:4px 0 10px">' + esc(x.observacao) + '</p>' : '') +
     (x.pagamentos.length ? '<details style="margin:6px 0"><summary class="sub" style="cursor:pointer;padding:6px 0">Pagamentos lançados no app (' + x.pagamentos.length + ')</summary>' +
       x.pagamentos.map(p => '<div class="linha-cinza" style="margin:8px 0 0"><span>' + dataBr(p.data) + (p.parcela_atual ? ' · parcela ' + p.parcela_atual : '') +
-        '</span><b class="num">' + brl(p.valor_centavos) + '</b></div>').join('') + '</details>' : '') +
-    '<div class="acoes" style="margin-top:12px"><button class="btn" data-acao="editar">Editar</button>' +
-      (x.quitada ? '<button class="btn" data-acao="reabrir">Reabrir</button>'
-        : '<button class="btn" data-acao="saldo">Atualizar saldo</button><button class="btn" data-acao="quitar">Marcar como quitada</button>') +
+        '</span><b class="num">' + brl(p.valor_centavos) + '</b></div>' +
+        (x.livre ? '<div class="acoes" style="justify-content:flex-end;gap:16px"><button class="ir-link" data-acao="corrigir" data-pag="' + esc(p.id) + '">Editar</button>' +
+          '<button class="ir-link" data-acao="apagar" data-pag="' + esc(p.id) + '">Excluir</button></div>' : '')).join('') + '</details>' : '') +
+    '<div class="acoes" style="margin-top:12px">' + (x.livre && !x.quitada ? '<button class="btn primario" data-acao="pagar">Registrar pagamento</button>' : '') +
+      '<button class="btn" data-acao="editar">Editar</button>' +
+      (x.quitada ? x.situacao !== 'quitada' ? '' : '<button class="btn" data-acao="reabrir">Reabrir</button>'
+        : (x.livre ? '' : '<button class="btn" data-acao="saldo">Atualizar saldo</button>') + '<button class="btn" data-acao="quitar">Marcar como quitada</button>') +
       (x.pagamentos.length ? '' : '<button class="btn perigo" data-acao="excluir">Excluir</button>') +
     '</div></section>';
 }
 
 function formDivida(el, x, tipos) {
   const v = x || { credor: '', tipo_credor: 'banco', descricao: '', parcela_centavos: 0, parcelas_total: '', parcelas_pagas_antes: 0,
-    dia_vencimento: 10, primeira_comp: E.atual, juros_mes: '', observacao: '', desconto_folha: false, rubrica_holerite: '' };
+    dia_vencimento: 10, primeira_comp: E.atual, juros_mes: '', observacao: '', desconto_folha: false, rubrica_holerite: '', livre: false, total_centavos: 0, pagamentos: [] };
   const opc = '<span class="sub" style="font-weight:400">(opcional)</span>';
   const box = $('#d-form', el);
   box.innerHTML = '<section class="card" style="max-width:780px;display:flex;flex-direction:column;gap:14px"><h2 style="margin:0">' + (x ? 'Editar dívida' : 'Nova dívida') + '</h2>' +
-    '<div class="linha-campos"><label class="campo">Credor<input id="v-credor" value="' + esc(v.credor) + '" placeholder="Nome do banco ou da empresa"></label>' +
+    '<div class="linha-campos"><label class="campo">Credor<input id="v-credor" value="' + esc(v.credor) + '" placeholder="Nome do banco, da empresa ou da pessoa"></label>' +
       '<label class="campo">Tipo<select id="v-tipo">' + tipos.map(t => '<option value="' + t.valor + '"' + (t.valor === v.tipo_credor ? ' selected' : '') + '>' + t.rotulo + '</option>').join('') + '</select></label></div>' +
-    '<label class="check"><input type="checkbox" id="v-folha"' + (v.desconto_folha ? ' checked' : '') + '>Descontada no salário (consignado)</label>' +
+    '<label class="check"><input type="checkbox" id="v-livre"' + (v.livre ? ' checked' : '') + (v.pagamentos.length ? ' disabled' : '') + '>Sem parcela fixa (pago um valor diferente a cada mês)</label>' +
+    '<label class="check" id="v-folha-campo"><input type="checkbox" id="v-folha"' + (v.desconto_folha ? ' checked' : '') + '>Descontada no salário (consignado)</label>' +
     '<div id="v-folha-box" style="display:flex;flex-direction:column;gap:6px"><label class="campo">Nome do desconto no holerite<input id="v-rubrica" value="' + esc(v.rubrica_holerite) + '" placeholder="Ex.: EMPRESTIMO CREDITO DO TRABALHADOR"></label>' +
       '<div class="sub">Ao salvar o holerite, esse desconto vira a parcela da dívida (categoria Dívidas) e o salário entra somado a ela: o saldo do mês não muda. ' +
       'Em "Mês da próxima parcela", use o mês em que o salário com o desconto é pago.</div></div>' +
     '<label class="campo">Descrição ' + opc + '<input id="v-desc" value="' + esc(v.descricao) + '" placeholder="Ex.: Empréstimo pessoal, acordo"></label>' +
-    '<div class="linha-campos"><label class="campo">Valor da parcela<input id="v-parc" inputmode="decimal" placeholder="0,00" value="' + (v.parcela_centavos ? semRS(v.parcela_centavos) : '') + '"></label>' +
-      '<label class="campo">Total de parcelas do contrato<input id="v-total" type="number" min="1" value="' + esc(v.parcelas_total) + '"></label>' +
-      '<label class="campo">Já pagas antes de começar<input id="v-antes" type="number" min="0" value="' + esc(v.parcelas_pagas_antes) + '"></label></div>' +
-    '<div class="linha-campos"><label class="campo">Mês da próxima parcela<input id="v-comp" type="month" value="' + esc(v.primeira_comp) + '"></label>' +
-      '<label class="campo" id="v-dia-campo">Dia do vencimento<input id="v-dia" type="number" min="1" max="31" value="' + esc(v.dia_vencimento) + '"></label>' +
-      '<label class="campo">Juros ao mês (%) ' + opc + '<input id="v-juros" inputmode="decimal" value="' + esc(v.juros_mes) + '"></label></div>' +
+    '<div class="linha-campos"><label class="campo" id="v-devo-campo">Quanto você deve<input id="v-devo" inputmode="decimal" placeholder="0,00" value="' + (v.total_centavos ? semRS(v.total_centavos) : '') + '"></label>' +
+      '<label class="campo"><span id="v-parc-rot">Valor da parcela</span><input id="v-parc" inputmode="decimal" placeholder="0,00" value="' + (v.parcela_centavos ? semRS(v.parcela_centavos) : '') + '"></label>' +
+      '<label class="campo" id="v-total-campo">Total de parcelas do contrato<input id="v-total" type="number" min="1" value="' + esc(v.parcelas_total) + '"></label>' +
+      '<label class="campo" id="v-antes-campo">Já pagas antes de começar<input id="v-antes" type="number" min="0" value="' + esc(v.parcelas_pagas_antes) + '"></label></div>' +
+    '<div class="linha-campos"><label class="campo"><span id="v-comp-rot">Mês da próxima parcela</span><input id="v-comp" type="month" value="' + esc(v.primeira_comp) + '"></label>' +
+      '<label class="campo" id="v-dia-campo"><span id="v-dia-rot">Dia do vencimento</span><input id="v-dia" type="number" min="1" max="31" value="' + esc(v.dia_vencimento) + '"></label>' +
+      '<label class="campo" id="v-juros-campo">Juros ao mês (%) ' + opc + '<input id="v-juros" inputmode="decimal" value="' + esc(v.juros_mes) + '"></label></div>' +
     '<label class="campo">Observação ' + opc + '<input id="v-obs" value="' + esc(v.observacao) + '"></label>' +
     '<div class="aviso info" id="v-resumo" hidden></div>' +
     '<div class="acoes" style="justify-content:flex-end"><button class="btn" id="v-cancelar">Cancelar</button><button class="btn primario" id="v-salvar">Salvar dívida</button></div></section>';
   const ler = () => ({ id: x ? x.id : '', credor: $('#v-credor', box).value.trim(), tipo_credor: $('#v-tipo', box).value, descricao: $('#v-desc', box).value.trim(),
     parcela_centavos: paraCentavos($('#v-parc', box).value), parcelas_total: Number($('#v-total', box).value), parcelas_pagas_antes: Number($('#v-antes', box).value) || 0,
     primeira_comp: $('#v-comp', box).value, dia_vencimento: Number($('#v-dia', box).value), juros_mes: $('#v-juros', box).value.trim(), observacao: $('#v-obs', box).value.trim(),
-    desconto_folha: $('#v-folha', box).checked, rubrica_holerite: $('#v-rubrica', box).value.trim() });
+    livre: $('#v-livre', box).checked, total_centavos: paraCentavos($('#v-devo', box).value),
+    desconto_folha: !$('#v-livre', box).checked && $('#v-folha', box).checked, rubrica_holerite: $('#v-rubrica', box).value.trim() });
   const resumir = () => {
-    const f = ler(), rest = f.parcelas_total - f.parcelas_pagas_antes, r = $('#v-resumo', box);
+    const f = ler(), r = $('#v-resumo', box);
+    if (f.livre) {
+      const falta = f.total_centavos - v.pagamentos.reduce((s, p) => s + p.valor_centavos, 0), meses = Math.ceil(falta / f.parcela_centavos);
+      r.hidden = !(falta > 0 && f.parcela_centavos > 0 && /^\d{4}-\d{2}$/.test(f.primeira_comp));
+      const inicio = x && !x.quitada && f.primeira_comp < x.proxima_comp ? x.proxima_comp : f.primeira_comp;
+      if (!r.hidden) r.textContent = 'Falta pagar ' + brl(falta) + '. Pagando ' + brl(f.parcela_centavos) + ' por mês, termina em ' + nomeComp(compSomar(inicio, meses - 1)) + '. O valor pode mudar a cada pagamento.';
+      return;
+    }
+    const rest = f.parcelas_total - f.parcelas_pagas_antes;
     const ok = f.parcela_centavos > 0 && rest > 0 && /^\d{4}-\d{2}$/.test(f.primeira_comp);
     r.hidden = !ok;
     if (ok) r.textContent = 'Faltam ' + rest + ' parcela(s), ' + brl(rest * f.parcela_centavos) + ' no total. Última em ' + nomeComp(compSomar(f.primeira_comp, rest - 1)) + '.';
   };
-  const folha = () => { const f = $('#v-folha', box).checked; $('#v-folha-box', box).hidden = !f; $('#v-folha-box', box).style.display = f ? 'flex' : 'none'; $('#v-dia-campo', box).style.display = f ? 'none' : ''; };
-  $('#v-folha', box).onchange = folha; folha();
+  const folha = () => {
+    const livre = $('#v-livre', box).checked, f = !livre && $('#v-folha', box).checked, mostra = (s, sim) => { $(s, box).style.display = sim ? '' : 'none'; };
+    $('#v-folha-box', box).style.display = f ? 'flex' : 'none'; mostra('#v-dia-campo', !f);
+    mostra('#v-devo-campo', livre); ['#v-folha-campo', '#v-total-campo', '#v-antes-campo', '#v-juros-campo'].forEach(s => mostra(s, !livre));
+    $('#v-parc-rot', box).textContent = livre ? 'Previsão por mês' : 'Valor da parcela';
+    $('#v-comp-rot', box).textContent = livre ? 'Mês do primeiro pagamento' : 'Mês da próxima parcela';
+    $('#v-dia-rot', box).innerHTML = livre ? 'Dia previsto ' + opc : 'Dia do vencimento';
+  };
+  $('#v-folha', box).onchange = folha; $('#v-livre', box).onchange = folha; folha();
+  // empréstimo de pessoa costuma não ter parcela fixa: já sugere, e dá para desmarcar
+  if (!x) $('#v-tipo', box).onchange = e => { $('#v-livre', box).checked = e.target.value === 'pessoa'; folha(); };
   box.oninput = resumir; resumir();
-  $('#v-parc', box).onblur = e => { const c = paraCentavos(e.target.value); if (c) e.target.value = semRS(c); };
+  $('#v-parc', box).onblur = $('#v-devo', box).onblur = e => { const c = paraCentavos(e.target.value); if (c) e.target.value = semRS(c); };
   $('#v-cancelar', box).onclick = () => { box.innerHTML = ''; };
   $('#v-salvar', box).onclick = async () => {
     const f = ler();
-    if (!f.credor || !(f.parcela_centavos > 0) || !f.parcelas_total) return toast('Preencha credor, valor da parcela e total de parcelas.', true);
+    if (f.livre && (!f.credor || !(f.total_centavos > 0) || !(f.parcela_centavos > 0))) return toast('Preencha o credor, quanto você deve e a previsão por mês.', true);
+    if (!f.livre && (!f.credor || !(f.parcela_centavos > 0) || !f.parcelas_total)) return toast('Preencha credor, valor da parcela e total de parcelas.', true);
     if (f.desconto_folha && !f.rubrica_holerite) return toast('Informe o nome do desconto no holerite.', true);
     if (f.desconto_folha && !(f.dia_vencimento >= 1)) f.dia_vencimento = 5;
     await api('api_salvarDivida', f);
